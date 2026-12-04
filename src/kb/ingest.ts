@@ -258,6 +258,12 @@ export async function ingestSite(options: IngestSiteOptions): Promise<number> {
     allChunks.push(...chunks);
   }
 
+  if (allChunks.length === 0) {
+    throw new Error(
+      `No knowledge base chunks extracted from ${options.baseUrl}; aborting KB replacement.`,
+    );
+  }
+
   const kbInputs: KbChunkInput[] = [];
 
   for (let i = 0; i < allChunks.length; i += batchSize) {
@@ -279,6 +285,12 @@ export async function ingestSite(options: IngestSiteOptions): Promise<number> {
         embedding: embeddings[j],
       });
     }
+  }
+
+  if (kbInputs.length === 0) {
+    throw new Error(
+      `No knowledge base inputs generated from ${options.baseUrl}; aborting KB replacement.`,
+    );
   }
 
   options.repo.replaceKbChunks(kbInputs);

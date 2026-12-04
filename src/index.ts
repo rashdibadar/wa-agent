@@ -60,11 +60,23 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
-    app.log.info({ signal }, 'Shutting down WhatsApp agent server');
-    retentionJob.stop();
-    await app.close();
-    db.close();
-    process.exit(0);
+    let exitCode = 0;
+    try {
+      app.log.info({ signal }, 'Shutting down WhatsApp agent server');
+      retentionJob.stop();
+      await app.close();
+    } catch (error: unknown) {
+      exitCode = 1;
+      app.log.error({ err: error }, 'Error during server shutdown');
+    } finally {
+      try {
+        db.close();
+      } catch (dbError: unknown) {
+        exitCode = 1;
+        app.log.error({ err: dbError }, 'Error closing SQLite database');
+      }
+      process.exit(exitCode);
+    }
   };
 
   process.on('SIGINT', () => {

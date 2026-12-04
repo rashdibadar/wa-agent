@@ -4,7 +4,7 @@
   "description": "WhatsApp AI agent for thisiscrowd.com using the Official Meta WhatsApp Cloud API",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

@@ -150,6 +150,37 @@ describe('ingestSite', () => {
     expect(stored).toHaveLength(1);
     expect(stored[0].url).toBe('https://thisiscrowd.com/about');
   });
+
+  it('throws and preserves existing KB chunks when a crawl produces 0 chunks', async () => {
+    repo.replaceKbChunks([
+      {
+        url: 'https://thisiscrowd.com/existing',
+        title: 'Existing Page',
+        chunkIndex: 0,
+        content: 'Existing knowledge base content that must remain intact.',
+        embedding: [0.5, 0.5],
+      },
+    ]);
+
+    const fetchFn: typeof fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+    const embedSpy = vi.fn(async () => []);
+    const embeddings: EmbeddingClient = { embed: embedSpy };
+
+    await expect(
+      ingestSite({
+        baseUrl: 'https://thisiscrowd.com',
+        repo,
+        embeddings,
+        fetchFn,
+      }),
+    ).rejects.toThrow();
+
+    expect(embedSpy).not.toHaveBeenCalled();
+    const stored = repo.getAllKbChunks();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].url).toBe('https://thisiscrowd.com/existing');
+    expect(stored[0].content).toBe('Existing knowledge base content that must remain intact.');
+  });
 });
 
 describe('OpenAiEmbeddingClient', () => {

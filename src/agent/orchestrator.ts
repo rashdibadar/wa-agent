@@ -96,6 +96,7 @@ export class AgentOrchestrator {
   private readonly historyLimit: number;
   private readonly maxToolIterations: number;
   private readonly kbTopK: number;
+  private readonly turnQueues = new Map<string, Promise<void>>();
 
   constructor(options: AgentOrchestratorOptions) {
     this.repository = options.repository;
@@ -112,6 +113,25 @@ export class AgentOrchestrator {
     if (!this.repository.markMessageProcessed(event.messageId)) {
       return;
     }
+
+    const waId = event.from;
+    const previous = this.turnQueues.get(waId) ?? Promise.resolve();
+    const current = previous
+      .catch(() => undefined)
+      .then(() => this.processInboundEvent(event));
+
+    this.turnQueues.set(waId, current);
+
+    try {
+      await current;
+    } finally {
+      if (this.turnQueues.get(waId) === current) {
+        this.turnQueues.delete(waId);
+      }
+    }
+  }
+
+  private async processInboundEvent(event: InboundWhatsAppMessage): Promise<void> {
 
     if (event.type === 'unsupported') {
       await this.whatsapp.sendText(event.from, UNSUPPORTED_MEDIA_FALLBACK_TEXT);
@@ -152,16 +172,42 @@ export class AgentOrchestrator {
       { role: 'user', content: userText },
     ];
 
-    const rawReply = await this.runToolLoop(event, messages);
+    let rawReply: string;
+    let isErrorFallback = false;
+    try {
+      rawReply = await this.runToolLoop(event, messages);
+    } catch (error) {
+      console.error('Failed to generate LLM response for inbound WhatsApp message', {
+        messageId: event.messageId,
+        from: event.from,
+        error,
+      });
+      rawReply = FALLBACK_ERROR_REPLY;
+      isErrorFallback = true;
+    }
+
     const formattedChunks = formatForWhatsApp(rawReply);
     const chunksToSend =
       formattedChunks.length > 0 ? formattedChunks : [FALLBACK_ERROR_REPLY];
 
     for (const chunk of chunksToSend) {
-      await this.whatsapp.sendText(event.from, chunk);
+      try {
+        await this.whatsapp.sendText(event.from, chunk);
+      } catch (sendError) {
+        if (!isErrorFallback) {
+          throw sendError;
+        }
+        console.error('Failed to send fallback error reply', {
+          messageId: event.messageId,
+          from: event.from,
+          error: sendError,
+        });
+      }
     }
 
-    this.repository.appendMessage(event.from, 'assistant', chunksToSend.join('\n\n'));
+    if (!isErrorFallback) {
+      this.repository.appendMessage(event.from, 'assistant', chunksToSend.join('\n\n'));
+    }
   }
 
   private async runToolLoop(
@@ -208,15 +254,20 @@ export class AgentOrchestrator {
       return JSON.stringify({ ok: false, error: parsedJson.error });
     }
 
-    switch (toolCall.name) {
-      case 'search_knowledge_base':
-        return this.handleSearchKnowledgeBase(parsedJson.value);
-      case 'save_lead_details':
-        return this.handleSaveLeadDetails(event.from, parsedJson.value);
-      case 'submit_lead_and_handoff':
-        return this.handleSubmitLeadAndHandoff(event, parsedJson.value);
-      default:
-        return JSON.stringify({ ok: false, error: `Unknown tool: ${toolCall.name}` });
+    try {
+      switch (toolCall.name) {
+        case 'search_knowledge_base':
+          return await this.handleSearchKnowledgeBase(parsedJson.value);
+        case 'save_lead_details':
+          return this.handleSaveLeadDetails(event.from, parsedJson.value);
+        case 'submit_lead_and_handoff':
+          return await this.handleSubmitLeadAndHandoff(event, parsedJson.value);
+        default:
+          return JSON.stringify({ ok: false, error: `Unknown tool: ${toolCall.name}` });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Tool execution failed';
+      return JSON.stringify({ ok: false, error: message });
     }
   }
 
@@ -235,31 +286,36 @@ export class AgentOrchestrator {
       });
     }
 
-    const [queryEmbedding] = await this.embeddings.embed([parsed.data.query]);
-    const results = searchKnowledgeBase(
-      queryEmbedding ?? [],
-      parsed.data.query,
-      allChunks,
-      parsed.data.top_k ?? this.kbTopK,
-    );
+    try {
+      const [queryEmbedding] = await this.embeddings.embed([parsed.data.query]);
+      const results = searchKnowledgeBase(
+        queryEmbedding ?? [],
+        parsed.data.query,
+        allChunks,
+        parsed.data.top_k ?? this.kbTopK,
+      );
 
-    if (results.length === 0) {
+      if (results.length === 0) {
+        return JSON.stringify({
+          ok: true,
+          matches: [],
+          note: 'No matching knowledge base entries found. Do not invent details; offer human handoff.',
+        });
+      }
+
       return JSON.stringify({
         ok: true,
-        matches: [],
-        note: 'No matching knowledge base entries found. Do not invent details; offer human handoff.',
+        matches: results.map((result) => ({
+          title: result.chunk.title,
+          url: result.chunk.url,
+          score: Number(result.score.toFixed(4)),
+          content: result.chunk.content,
+        })),
       });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Knowledge base search failed';
+      return JSON.stringify({ ok: false, error: message });
     }
-
-    return JSON.stringify({
-      ok: true,
-      matches: results.map((result) => ({
-        title: result.chunk.title,
-        url: result.chunk.url,
-        score: Number(result.score.toFixed(4)),
-        content: result.chunk.content,
-      })),
-    });
   }
 
   private handleSaveLeadDetails(waId: string, rawArgs: unknown): string {
@@ -334,19 +390,24 @@ export class AgentOrchestrator {
     const submittedLead = this.repository.markLeadSubmitted(lead.id, handoffReason);
     const recentMessages = this.repository.getRecentMessages(waId, 10);
 
-    const notifications = await this.notifier.notify({
-      lead: submittedLead,
-      reason: handoffReason,
-      conversationSummary: summary,
-      recentMessages,
-    });
+    try {
+      const notifications = await this.notifier.notify({
+        lead: submittedLead,
+        reason: handoffReason,
+        conversationSummary: summary,
+        recentMessages,
+      });
 
-    return JSON.stringify({
-      ok: true,
-      leadId: submittedLead.id,
-      status: submittedLead.status,
-      handoffReason: submittedLead.handoffReason,
-      notifications,
-    });
+      return JSON.stringify({
+        ok: true,
+        leadId: submittedLead.id,
+        status: submittedLead.status,
+        handoffReason: submittedLead.handoffReason,
+        notifications,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Notification delivery failed';
+      return JSON.stringify({ ok: false, error: message });
+    }
   }
 }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { verifyMetaSignature } from './whatsapp/signature.js';
 import type {
@@ -7,6 +8,14 @@ import type {
   MetaWebhookPayload,
 } from './whatsapp/types.js';
 
+declare module 'fastify' {
+  interface FastifyInstance {
+    waitForIdle(timeoutMs?: number): Promise<void>;
+  }
+}
+
+const DEFAULT_DRAIN_TIMEOUT_MS = 15_000;
+
 export interface InboundEventHandler {
   handleInboundEvent(event: InboundWhatsAppMessage): Promise<void>;
 }
@@ -15,7 +24,6 @@ export interface ServerDeps {
   verifyToken: string;
   appSecret: string;
   orchestrator: InboundEventHandler;
-  shouldProcessMessage?: (messageId: string) => boolean;
   logger?: boolean;
 }
 
@@ -100,23 +108,23 @@ function mapWebhookMessage(
 
 function extractInboundMessages(payload: MetaWebhookPayload): InboundWhatsAppMessage[] {
   const events: InboundWhatsAppMessage[] = [];
-  if (!Array.isArray(payload.entry)) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entry)) {
     return events;
   }
 
   for (const entry of payload.entry) {
-    if (!Array.isArray(entry.changes)) {
+    if (!entry || !Array.isArray(entry.changes)) {
       continue;
     }
 
     for (const change of entry.changes) {
-      const value = change.value;
+      const value = change?.value;
       if (!value || !Array.isArray(value.messages)) {
         continue;
       }
 
       for (const message of value.messages) {
-        if (!message.id || !message.from) {
+        if (!message || !message.id || !message.from) {
           continue;
         }
         const profileName = resolveProfileName(value.contacts, message.from);
@@ -136,7 +144,44 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     logger: deps.logger ?? true,
   });
 
-  const shouldProcess = deps.shouldProcessMessage ?? (() => true);
+  const activeTasks = new Set<Promise<void>>();
+
+  const waitForIdle = async (timeoutMs = DEFAULT_DRAIN_TIMEOUT_MS): Promise<void> => {
+    if (activeTasks.size === 0) {
+      return;
+    }
+
+    const pending = Promise.allSettled(Array.from(activeTasks)).then(() => undefined);
+    if (timeoutMs <= 0) {
+      return pending;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        app.log.warn(
+          { activeCount: activeTasks.size, timeoutMs },
+          'Timed out waiting for in-flight WhatsApp tasks to drain',
+        );
+        resolve();
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
+    try {
+      await Promise.race([pending, timeout]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  app.decorate('waitForIdle', waitForIdle);
+
+  app.addHook('onClose', async () => {
+    await waitForIdle(DEFAULT_DRAIN_TIMEOUT_MS);
+  });
 
   app.get('/health', async () => {
     return { status: 'ok' };
@@ -158,11 +203,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         const verifyToken = request.query['hub.verify_token'];
         const challenge = request.query['hub.challenge'];
 
-        if (mode !== undefined && mode !== 'subscribe') {
+        if (
+          mode !== 'subscribe' ||
+          typeof verifyToken !== 'string' ||
+          typeof challenge !== 'string'
+        ) {
           return reply.status(403).send({ error: 'Forbidden' });
         }
 
-        if (verifyToken === deps.verifyToken && challenge !== undefined) {
+        const expectedToken = Buffer.from(deps.verifyToken, 'utf8');
+        const providedToken = Buffer.from(verifyToken, 'utf8');
+        if (
+          providedToken.length === expectedToken.length &&
+          crypto.timingSafeEqual(providedToken, expectedToken)
+        ) {
           return reply.status(200).type('text/plain').send(challenge);
         }
 
@@ -194,15 +248,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
       const inboundEvents = extractInboundMessages(payload);
       for (const event of inboundEvents) {
-        if (!shouldProcess(event.messageId)) {
-          continue;
-        }
-        void deps.orchestrator.handleInboundEvent(event).catch((err: unknown) => {
-          request.log.error(
-            { err, messageId: event.messageId, from: event.from },
-            'Failed to process inbound WhatsApp event',
-          );
-        });
+        const task = deps.orchestrator
+          .handleInboundEvent(event)
+          .catch((err: unknown) => {
+            request.log.error(
+              { err, messageId: event.messageId, from: event.from },
+              'Failed to process inbound WhatsApp event',
+            );
+          })
+          .finally(() => {
+            activeTasks.delete(task);
+          });
+        activeTasks.add(task);
       }
 
       return reply.status(200).send({ status: 'ok' });

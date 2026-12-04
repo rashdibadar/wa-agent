@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { AgentOrchestrator } from '../src/agent/orchestrator.js';
+import type { EmbeddingClient } from '../src/ai/embeddings.js';
+import type { LlmClient } from '../src/ai/llm.js';
 import { openDatabase } from '../src/db/sqlite.js';
 import { runRetentionSweep } from '../src/jobs/retention.js';
+import { NotificationRouter } from '../src/notifications/router.js';
 import { SqliteAgentRepository } from '../src/repositories/sqlite-repo.js';
 import { buildServer, type InboundEventHandler } from '../src/server.js';
+import type { WhatsAppClient } from '../src/whatsapp/client.js';
 
 const TEST_VERIFY_TOKEN = 'test-verify-token';
 const TEST_APP_SECRET = 'test-app-secret';
@@ -14,8 +19,6 @@ function signPayload(rawBody: string, secret: string = TEST_APP_SECRET): string 
 }
 
 function createTestServer() {
-  const db = openDatabase(':memory:');
-  const repository = new SqliteAgentRepository(db);
   const handleInboundEvent = vi
     .fn<InboundEventHandler['handleInboundEvent']>()
     .mockResolvedValue(undefined);
@@ -24,16 +27,15 @@ function createTestServer() {
     verifyToken: TEST_VERIFY_TOKEN,
     appSecret: TEST_APP_SECRET,
     orchestrator: { handleInboundEvent },
-    shouldProcessMessage: (messageId) => repository.markMessageProcessed(messageId),
     logger: false,
   });
 
-  return { db, repository, handleInboundEvent, app };
+  return { handleInboundEvent, app };
 }
 
 describe('Fastify webhook server', () => {
   it('verifies GET /webhook/whatsapp challenge when hub.verify_token matches and returns 403 otherwise', async () => {
-    const { db, app } = createTestServer();
+    const { app } = createTestServer();
     try {
       const okResponse = await app.inject({
         method: 'GET',
@@ -71,14 +73,24 @@ describe('Fastify webhook server', () => {
       });
 
       expect(badModeResponse.statusCode).toBe(403);
+
+      const missingModeResponse = await app.inject({
+        method: 'GET',
+        url: '/webhook/whatsapp',
+        query: {
+          'hub.verify_token': TEST_VERIFY_TOKEN,
+          'hub.challenge': 'challenge-12345',
+        },
+      });
+
+      expect(missingModeResponse.statusCode).toBe(403);
     } finally {
       await app.close();
-      db.close();
     }
   });
 
   it('returns 401 on POST /webhook/whatsapp when X-Hub-Signature-256 is missing or invalid', async () => {
-    const { db, app, handleInboundEvent } = createTestServer();
+    const { app, handleInboundEvent } = createTestServer();
     try {
       const payload = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
 
@@ -103,12 +115,11 @@ describe('Fastify webhook server', () => {
       expect(handleInboundEvent).not.toHaveBeenCalled();
     } finally {
       await app.close();
-      db.close();
     }
   });
 
   it('returns 200 on valid statuses[] payload without invoking orchestrator', async () => {
-    const { db, app, handleInboundEvent } = createTestServer();
+    const { app, handleInboundEvent } = createTestServer();
     try {
       const payload = JSON.stringify({
         object: 'whatsapp_business_account',
@@ -150,12 +161,45 @@ describe('Fastify webhook server', () => {
       expect(handleInboundEvent).not.toHaveBeenCalled();
     } finally {
       await app.close();
-      db.close();
     }
   });
 
-  it('invokes orchestrator once for a new message.id and ignores duplicate deliveries', async () => {
-    const { db, app, handleInboundEvent } = createTestServer();
+  it('deduplicates duplicate message.id deliveries end-to-end with AgentOrchestrator and SqliteAgentRepository', async () => {
+    const db = openDatabase(':memory:');
+    const repository = new SqliteAgentRepository(db);
+    const whatsapp: WhatsAppClient = {
+      sendText: vi.fn<WhatsAppClient['sendText']>().mockResolvedValue(undefined),
+      sendInteractiveButtons: vi
+        .fn<WhatsAppClient['sendInteractiveButtons']>()
+        .mockResolvedValue(undefined),
+    };
+    const embeddings: EmbeddingClient = {
+      embed: vi.fn<EmbeddingClient['embed']>().mockResolvedValue([[1, 0, 0]]),
+    };
+    const llm: LlmClient = {
+      complete: vi.fn<LlmClient['complete']>().mockResolvedValue({
+        content: 'Crowd helps brands grow globally.',
+        toolCalls: [],
+      }),
+    };
+    const notifier = new NotificationRouter();
+    vi.spyOn(notifier, 'notify').mockResolvedValue([]);
+
+    const orchestrator = new AgentOrchestrator({
+      repository,
+      whatsapp,
+      embeddings,
+      llm,
+      notifier,
+    });
+
+    const app = buildServer({
+      verifyToken: TEST_VERIFY_TOKEN,
+      appSecret: TEST_APP_SECRET,
+      orchestrator,
+      logger: false,
+    });
+
     try {
       const payload = JSON.stringify({
         object: 'whatsapp_business_account',
@@ -174,7 +218,7 @@ describe('Fastify webhook server', () => {
                       from: '15551234567',
                       timestamp: '1700000001',
                       type: 'text',
-                      text: { body: 'Hello Crowd!' },
+                      text: { body: 'Tell me about Crowd services.' },
                     },
                   ],
                 },
@@ -205,16 +249,14 @@ describe('Fastify webhook server', () => {
       });
       expect(second.statusCode).toBe(200);
 
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(handleInboundEvent).toHaveBeenCalledTimes(1);
-      expect(handleInboundEvent).toHaveBeenCalledWith({
-        type: 'text',
-        messageId: 'wamid.msg.1',
-        from: '15551234567',
-        timestamp: '1700000001',
-        profileName: 'Alex',
-        text: 'Hello Crowd!',
-      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(llm.complete).toHaveBeenCalledTimes(1);
+      expect(whatsapp.sendText).toHaveBeenCalledTimes(1);
+      expect(whatsapp.sendText).toHaveBeenCalledWith(
+        '15551234567',
+        'Crowd helps brands grow globally.',
+      );
+      expect(repository.getRecentMessages('15551234567', 10)).toHaveLength(2);
     } finally {
       await app.close();
       db.close();
@@ -222,7 +264,7 @@ describe('Fastify webhook server', () => {
   });
 
   it('responds 200 on GET /health', async () => {
-    const { db, app } = createTestServer();
+    const { app } = createTestServer();
     try {
       const response = await app.inject({
         method: 'GET',
@@ -232,7 +274,6 @@ describe('Fastify webhook server', () => {
       expect(response.json()).toEqual({ status: 'ok' });
     } finally {
       await app.close();
-      db.close();
     }
   });
 

@@ -354,4 +354,129 @@ describe('AgentOrchestrator', () => {
       db.close();
     }
   });
+
+  it('serializes concurrent turns per waId so the second turn sees the first turn history', async () => {
+    const { db, llm, whatsapp, orchestrator } = createTestContext();
+    try {
+      let releaseFirstTurn!: (value: LlmCompletionResponse) => void;
+      const firstTurnDeferred = new Promise<LlmCompletionResponse>((resolve) => {
+        releaseFirstTurn = resolve;
+      });
+
+      vi.mocked(llm.complete)
+        .mockReturnValueOnce(firstTurnDeferred)
+        .mockResolvedValueOnce({
+          content: 'Second reply',
+          toolCalls: [],
+        });
+
+      const firstPromise = orchestrator.handleInboundEvent({
+        type: 'text',
+        messageId: 'wamid-seq-1',
+        from: '15550005555',
+        text: 'First question',
+      });
+
+      const secondPromise = orchestrator.handleInboundEvent({
+        type: 'text',
+        messageId: 'wamid-seq-2',
+        from: '15550005555',
+        text: 'Second question',
+      });
+
+      // Let microtasks flush; second turn must wait for the first turn to finish.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(llm.complete).toHaveBeenCalledTimes(1);
+
+      releaseFirstTurn({
+        content: 'First reply',
+        toolCalls: [],
+      });
+
+      await Promise.all([firstPromise, secondPromise]);
+
+      expect(llm.complete).toHaveBeenCalledTimes(2);
+      expect(whatsapp.sendText).toHaveBeenNthCalledWith(1, '15550005555', 'First reply');
+      expect(whatsapp.sendText).toHaveBeenNthCalledWith(2, '15550005555', 'Second reply');
+
+      const secondCallArgs = vi.mocked(llm.complete).mock.calls[1][0] as LlmCompletionRequest;
+      expect(secondCallArgs.messages.map((m) => [m.role, m.content])).toContainEqual([
+        'assistant',
+        'First reply',
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('returns tool error JSON when embeddings fail and sends fallback reply when LLM fails', async () => {
+    const { db, repository, embeddings, llm, whatsapp, orchestrator } = createTestContext();
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      repository.replaceKbChunks([
+        {
+          url: 'https://thisiscrowd.com/services',
+          title: 'Crowd Services',
+          chunkIndex: 0,
+          content: 'Crowd delivers digital strategy.',
+          embedding: [1, 0, 0],
+        },
+      ]);
+
+      vi.mocked(embeddings.embed).mockRejectedValueOnce(new Error('Embedding API timeout'));
+      vi.mocked(llm.complete)
+        .mockResolvedValueOnce({
+          content: null,
+          toolCalls: [
+            {
+              id: 'call-kb-err',
+              name: 'search_knowledge_base',
+              argumentsJson: JSON.stringify({ query: 'services' }),
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          content: 'I could not search our docs right now, but I can connect you with our team.',
+          toolCalls: [],
+        })
+        .mockRejectedValueOnce(new Error('OpenAI 503 Service Unavailable'));
+
+      await orchestrator.handleInboundEvent({
+        type: 'text',
+        messageId: 'wamid-embed-err-1',
+        from: '15550006666',
+        text: 'What services do you offer?',
+      });
+
+      const secondCallArgs = vi.mocked(llm.complete).mock.calls[1][0] as LlmCompletionRequest;
+      const toolMsg = secondCallArgs.messages.find((m) => m.role === 'tool');
+      expect(toolMsg).toBeDefined();
+      expect(JSON.parse(toolMsg!.content)).toEqual({
+        ok: false,
+        error: 'Embedding API timeout',
+      });
+      expect(whatsapp.sendText).toHaveBeenNthCalledWith(
+        1,
+        '15550006666',
+        'I could not search our docs right now, but I can connect you with our team.',
+      );
+
+      await orchestrator.handleInboundEvent({
+        type: 'text',
+        messageId: 'wamid-llm-err-1',
+        from: '15550006666',
+        text: 'Are you still there?',
+      });
+
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(whatsapp.sendText).toHaveBeenNthCalledWith(
+        2,
+        '15550006666',
+        'Sorry, I could not complete that response right now. Please try again or ask to speak with our team.',
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+      db.close();
+    }
+  });
 });

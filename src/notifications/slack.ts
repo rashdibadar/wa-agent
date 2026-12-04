@@ -128,7 +128,7 @@ export function formatSlackPayload(payload: LeadNotificationPayload): SlackWebho
   }
 
   return {
-    text: `${headerText}: ${displayName} (${regionLabel})`,
+    text: `${headerText}: ${escapeSlackMrkdwn(displayName)} (${escapeSlackMrkdwn(regionLabel)})`,
     blocks,
   };
 }
