@@ -9,6 +9,7 @@
     }
   },
   "rewrites": [
+    { "source": "/", "destination": "/widget-demo.html" },
     { "source": "/health", "destination": "/api/health" },
     { "source": "/webhook/whatsapp", "destination": "/api/webhook/whatsapp" }
   ]
