@@ -4,8 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as cheerio from 'cheerio';
 import { z } from 'zod';
 import { OpenAiEmbeddingClient, type EmbeddingClient } from '../ai/embeddings.js';
-import { openDatabase } from '../db/sqlite.js';
-import { SqliteAgentRepository } from '../repositories/sqlite-repo.js';
+import { createRepositoryFromConfig } from '../repositories/factory.js';
 import type { AgentRepository, KbChunkInput } from '../repositories/types.js';
 import { chunkDocument, type TextChunk } from './chunker.js';
 
@@ -293,7 +292,7 @@ export async function ingestSite(options: IngestSiteOptions): Promise<number> {
     );
   }
 
-  options.repo.replaceKbChunks(kbInputs);
+  await options.repo.replaceKbChunks(kbInputs);
   return kbInputs.length;
 }
 
@@ -314,6 +313,7 @@ const cliEnvSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default('./data/wa-agent.sqlite'),
   ),
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   KB_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().default(DEFAULT_BASE_URL)),
 });
 
@@ -332,10 +332,12 @@ function parseCliBaseUrl(argv: string[], fallbackUrl: string): string {
 async function runCli(): Promise<void> {
   const env = cliEnvSchema.parse(process.env);
   const baseUrl = parseCliBaseUrl(process.argv.slice(2), env.KB_BASE_URL);
-  const db = openDatabase(env.DB_PATH);
+  const repoHandle = await createRepositoryFromConfig({
+    DATABASE_URL: env.DATABASE_URL,
+    DB_PATH: env.DB_PATH,
+  });
 
   try {
-    const repo = new SqliteAgentRepository(db);
     const embeddings = new OpenAiEmbeddingClient({
       apiKey: env.OPENAI_API_KEY,
       model: env.EMBEDDING_MODEL,
@@ -343,13 +345,14 @@ async function runCli(): Promise<void> {
 
     const count = await ingestSite({
       baseUrl,
-      repo,
+      repo: repoHandle.repository,
       embeddings,
     });
 
-    console.log(`Ingested ${count} knowledge base chunks from ${baseUrl} into ${env.DB_PATH}`);
+    const target = repoHandle.driver === 'postgres' ? 'Neon Postgres (DATABASE_URL)' : env.DB_PATH;
+    console.log(`Ingested ${count} knowledge base chunks from ${baseUrl} into ${target}`);
   } finally {
-    db.close();
+    await repoHandle.close();
   }
 }
 

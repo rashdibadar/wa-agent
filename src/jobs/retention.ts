@@ -16,18 +16,18 @@ export interface RetentionJobOptions {
 }
 
 export interface RetentionJobHandle {
-  runNow: () => number;
+  runNow: () => Promise<number>;
   stop: () => void;
 }
 
 /**
  * Purges transcript messages older than `retentionDays` relative to `now`.
  */
-export function runRetentionSweep(
+export async function runRetentionSweep(
   repository: Pick<AgentRepository, 'purgeOldMessages'>,
   retentionDays: number,
   now: Date = new Date(),
-): number {
+): Promise<number> {
   const cutoffIso = new Date(now.getTime() - retentionDays * MS_PER_DAY).toISOString();
   return repository.purgeOldMessages(cutoffIso);
 }
@@ -38,9 +38,9 @@ export function runRetentionSweep(
 export function startRetentionJob(options: RetentionJobOptions): RetentionJobHandle {
   const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
 
-  const runNow = (): number => {
+  const runNow = async (): Promise<number> => {
     try {
-      const purged = runRetentionSweep(options.repository, options.retentionDays);
+      const purged = await runRetentionSweep(options.repository, options.retentionDays);
       if (purged > 0) {
         options.logger?.info?.(`Purged ${purged} expired transcript message(s)`);
       }
@@ -51,10 +51,10 @@ export function startRetentionJob(options: RetentionJobOptions): RetentionJobHan
     }
   };
 
-  runNow();
+  void runNow();
 
   const timer = setInterval(() => {
-    runNow();
+    void runNow();
   }, intervalMs);
   timer.unref();
 

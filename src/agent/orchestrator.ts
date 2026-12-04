@@ -110,7 +110,7 @@ export class AgentOrchestrator {
   }
 
   async handleInboundEvent(event: InboundWhatsAppMessage): Promise<void> {
-    if (!this.repository.markMessageProcessed(event.messageId)) {
+    if (!(await this.repository.markMessageProcessed(event.messageId))) {
       return;
     }
 
@@ -138,25 +138,25 @@ export class AgentOrchestrator {
       return;
     }
 
-    const history = this.repository.getRecentMessages(event.from, this.historyLimit);
+    const history = await this.repository.getRecentMessages(event.from, this.historyLimit);
 
     if (event.type === 'text' && history.length === 0 && isGreetingMessage(event.text)) {
-      this.repository.appendMessage(event.from, 'user', event.text);
+      await this.repository.appendMessage(event.from, 'user', event.text);
       await this.whatsapp.sendInteractiveButtons(
         event.from,
         FIRST_TOUCH_GREETING_BODY,
         FIRST_TOUCH_BUTTONS,
       );
-      this.repository.appendMessage(event.from, 'assistant', FIRST_TOUCH_GREETING_BODY);
+      await this.repository.appendMessage(event.from, 'assistant', FIRST_TOUCH_GREETING_BODY);
       return;
     }
 
     const userText =
       event.type === 'text' ? event.text : formatInteractiveUserText(event);
 
-    this.repository.appendMessage(event.from, 'user', userText);
+    await this.repository.appendMessage(event.from, 'user', userText);
 
-    const activeLead = this.repository.getActiveLead(event.from);
+    const activeLead = await this.repository.getActiveLead(event.from);
     const messages: LlmMessage[] = [
       {
         role: 'system',
@@ -206,7 +206,7 @@ export class AgentOrchestrator {
     }
 
     if (!isErrorFallback) {
-      this.repository.appendMessage(event.from, 'assistant', chunksToSend.join('\n\n'));
+      await this.repository.appendMessage(event.from, 'assistant', chunksToSend.join('\n\n'));
     }
   }
 
@@ -259,7 +259,7 @@ export class AgentOrchestrator {
         case 'search_knowledge_base':
           return await this.handleSearchKnowledgeBase(parsedJson.value);
         case 'save_lead_details':
-          return this.handleSaveLeadDetails(event.from, parsedJson.value);
+          return await this.handleSaveLeadDetails(event.from, parsedJson.value);
         case 'submit_lead_and_handoff':
           return await this.handleSubmitLeadAndHandoff(event, parsedJson.value);
         default:
@@ -277,7 +277,7 @@ export class AgentOrchestrator {
       return JSON.stringify({ ok: false, error: parsed.error.message });
     }
 
-    const allChunks = this.repository.getAllKbChunks();
+    const allChunks = await this.repository.getAllKbChunks();
     if (allChunks.length === 0) {
       return JSON.stringify({
         ok: true,
@@ -318,7 +318,7 @@ export class AgentOrchestrator {
     }
   }
 
-  private handleSaveLeadDetails(waId: string, rawArgs: unknown): string {
+  private async handleSaveLeadDetails(waId: string, rawArgs: unknown): Promise<string> {
     const parsed = saveLeadArgsSchema.safeParse(rawArgs);
     if (!parsed.success) {
       return JSON.stringify({ ok: false, error: parsed.error.message });
@@ -344,7 +344,7 @@ export class AgentOrchestrator {
       patch.projectSummary = parsed.data.project_summary;
     }
 
-    const lead = this.repository.upsertActiveLead(waId, patch);
+    const lead = await this.repository.upsertActiveLead(waId, patch);
     return JSON.stringify({ ok: true, lead });
   }
 
@@ -359,7 +359,7 @@ export class AgentOrchestrator {
 
     const waId = event.from.trim();
     const { handoff_reason: handoffReason, summary } = parsed.data;
-    let lead = this.repository.getActiveLead(waId);
+    let lead = await this.repository.getActiveLead(waId);
 
     if (handoffReason === 'qualified_lead') {
       const hasName = Boolean(lead?.name && lead.name.trim().length > 0);
@@ -380,15 +380,15 @@ export class AgentOrchestrator {
       });
     }
 
-    lead = this.repository.upsertActiveLead(waId, {
+    lead = await this.repository.upsertActiveLead(waId, {
       projectSummary: summary,
       ...(handoffReason === 'human_requested' && !lead?.name && event.profileName
         ? { name: event.profileName }
         : {}),
     });
 
-    const submittedLead = this.repository.markLeadSubmitted(lead.id, handoffReason);
-    const recentMessages = this.repository.getRecentMessages(waId, 10);
+    const submittedLead = await this.repository.markLeadSubmitted(lead.id, handoffReason);
+    const recentMessages = await this.repository.getRecentMessages(waId, 10);
 
     try {
       const notifications = await this.notifier.notify({

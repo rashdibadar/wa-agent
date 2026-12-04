@@ -2,17 +2,16 @@ import { AgentOrchestrator } from './agent/orchestrator.js';
 import { OpenAiEmbeddingClient } from './ai/embeddings.js';
 import { OpenAiLlmClient } from './ai/llm.js';
 import { loadEnv } from './config/env.js';
-import { openDatabase } from './db/sqlite.js';
+import { createRepositoryFromConfig } from './repositories/factory.js';
 import { startRetentionJob } from './jobs/retention.js';
 import { createNotificationRouterFromConfig } from './notifications/router.js';
-import { SqliteAgentRepository } from './repositories/sqlite-repo.js';
 import { buildServer } from './server.js';
 import { MetaWhatsAppClient } from './whatsapp/client.js';
 
 async function main(): Promise<void> {
   const config = loadEnv();
-  const db = openDatabase(config.DB_PATH);
-  const repository = new SqliteAgentRepository(db);
+  const repoHandle = await createRepositoryFromConfig(config);
+  const repository = repoHandle.repository;
 
   const whatsapp = new MetaWhatsAppClient({
     phoneNumberId: config.META_PHONE_NUMBER_ID,
@@ -70,10 +69,10 @@ async function main(): Promise<void> {
       app.log.error({ err: error }, 'Error during server shutdown');
     } finally {
       try {
-        db.close();
+        await repoHandle.close();
       } catch (dbError: unknown) {
         exitCode = 1;
-        app.log.error({ err: dbError }, 'Error closing SQLite database');
+        app.log.error({ err: dbError }, 'Error closing database connection');
       }
       process.exit(exitCode);
     }

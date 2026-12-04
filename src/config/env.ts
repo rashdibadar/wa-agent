@@ -41,6 +41,8 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().min(1).default('./data/wa-agent.sqlite'),
   ),
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  DATABASE_URL_UNPOOLED: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   SLACK_WEBHOOK_URL: optionalUrlSchema,
   CRM_WEBHOOK_URL: optionalUrlSchema,
   REGIONAL_ROUTES_JSON: z.preprocess(emptyToUndefined, z.string().optional()),
@@ -60,6 +62,8 @@ export interface AppConfig {
   LLM_MODEL: string;
   EMBEDDING_MODEL: string;
   DB_PATH: string;
+  DATABASE_URL?: string;
+  DATABASE_URL_UNPOOLED?: string;
   SLACK_WEBHOOK_URL?: string;
   CRM_WEBHOOK_URL?: string;
   REGIONAL_ROUTES_JSON?: string;
@@ -102,6 +106,8 @@ export function loadEnv(
     LLM_MODEL: parsed.LLM_MODEL,
     EMBEDDING_MODEL: parsed.EMBEDDING_MODEL,
     DB_PATH: parsed.DB_PATH,
+    DATABASE_URL: parsed.DATABASE_URL,
+    DATABASE_URL_UNPOOLED: parsed.DATABASE_URL_UNPOOLED,
     SLACK_WEBHOOK_URL: parsed.SLACK_WEBHOOK_URL,
     CRM_WEBHOOK_URL: parsed.CRM_WEBHOOK_URL,
     REGIONAL_ROUTES_JSON: parsed.REGIONAL_ROUTES_JSON,

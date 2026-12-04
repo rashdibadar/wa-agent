@@ -277,7 +277,7 @@ describe('Fastify webhook server', () => {
     }
   });
 
-  it('purges expired transcript messages via runRetentionSweep', () => {
+  it('purges expired transcript messages via runRetentionSweep', async () => {
     const db = openDatabase(':memory:');
     try {
       const repository = new SqliteAgentRepository(db);
@@ -291,7 +291,7 @@ describe('Fastify webhook server', () => {
       db.prepare(`INSERT INTO messages (wa_id, role, content, created_at) VALUES (?, ?, ?, ?)`)
         .run('15551234567', 'user', 'recent message', recentDate);
 
-      const purged = runRetentionSweep(repository, 30, new Date('2026-12-04T00:00:00.000Z'));
+      const purged = await runRetentionSweep(repository, 30, new Date('2026-12-04T00:00:00.000Z'));
       expect(purged).toBe(1);
       expect(repository.getRecentMessages('15551234567', 10).map((m) => m.content)).toEqual([
         'recent message',

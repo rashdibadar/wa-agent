@@ -47,14 +47,16 @@ export interface KbChunkRecord {
   createdAt: string;
 }
 
+export type MaybePromise<T> = T | Promise<T>;
+
 export interface AgentRepository {
-  markMessageProcessed(messageId: string): boolean;
-  appendMessage(waId: string, role: MessageRole, content: string): void;
-  getRecentMessages(waId: string, limit: number): ChatMessage[];
-  upsertActiveLead(waId: string, patch: Partial<LeadFields>): LeadRecord;
-  markLeadSubmitted(leadId: string, reason: string): LeadRecord;
-  getActiveLead(waId: string): LeadRecord | null;
-  replaceKbChunks(chunks: KbChunkInput[]): void;
-  getAllKbChunks(): KbChunkRecord[];
-  purgeOldMessages(olderThanIso: string): number;
+  markMessageProcessed(messageId: string): MaybePromise<boolean>;
+  appendMessage(waId: string, role: MessageRole, content: string): MaybePromise<void>;
+  getRecentMessages(waId: string, limit: number): MaybePromise<ChatMessage[]>;
+  upsertActiveLead(waId: string, patch: Partial<LeadFields>): MaybePromise<LeadRecord>;
+  markLeadSubmitted(leadId: string, reason: string): MaybePromise<LeadRecord>;
+  getActiveLead(waId: string): MaybePromise<LeadRecord | null>;
+  replaceKbChunks(chunks: KbChunkInput[]): MaybePromise<void>;
+  getAllKbChunks(): MaybePromise<KbChunkRecord[]>;
+  purgeOldMessages(olderThanIso: string): MaybePromise<number>;
 }

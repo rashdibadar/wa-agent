@@ -106,7 +106,7 @@ function mapWebhookMessage(
   };
 }
 
-function extractInboundMessages(payload: MetaWebhookPayload): InboundWhatsAppMessage[] {
+export function extractInboundMessages(payload: MetaWebhookPayload): InboundWhatsAppMessage[] {
   const events: InboundWhatsAppMessage[] = [];
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entry)) {
     return events;
