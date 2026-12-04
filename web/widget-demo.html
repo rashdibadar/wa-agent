@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Crowd WhatsApp Widget Demo</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 48px 24px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+        line-height: 1.6;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+      }
+      code,
+      pre {
+        background: #1e293b;
+        border-radius: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      code {
+        padding: 2px 6px;
+      }
+      pre {
+        padding: 16px;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Crowd WhatsApp Widget Demo</h1>
+      <p>
+        The floating WhatsApp button in the bottom-right corner opens a pre-filled
+        WhatsApp conversation with Crowd's AI assistant.
+      </p>
+      <h2>Embed Snippet</h2>
+      <pre><code>&lt;script
+  src="./crowd-wa-widget.js"
+  data-phone="15551234567"
+  data-message="Hi Crowd! I'd like to discuss a new project."
+  data-label="Chat on WhatsApp"
+&gt;&lt;/script&gt;</code></pre>
+    </main>
+
+    <script
+      src="./crowd-wa-widget.js"
+      data-phone="15551234567"
+      data-message="Hi Crowd! I'd like to discuss a new project."
+      data-label="Chat on WhatsApp"
+    ></script>
+  </body>
+</html>
